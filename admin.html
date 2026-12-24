@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>MDS CMS</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:#101010;color:#eee}
+input,textarea,select,button{font:inherit;padding:8px;border:1px solid #444;border-radius:2px;background:#1a1a1a;color:#eee;max-width:100%}
+input:not([type=checkbox]),textarea,label select{width:100%}button{cursor:pointer;margin:2px}.go{background:#c5a059;color:#101010;font-weight:600}
+label{display:block;margin:8px 0}[hidden]{display:none!important}#login{max-width:340px;margin:12vh auto;padding:16px}
+header{display:flex;flex-wrap:wrap;gap:4px;padding:8px;align-items:center}main{display:grid;grid-template-columns:340px 1fr;height:calc(100vh - 62px)}
+aside{overflow:auto;padding:12px}summary{padding:10px 0;font-weight:600;cursor:pointer;border-top:1px solid #333}
+#stage{overflow:auto}iframe{display:block;width:100%;height:100%;border:0;margin:auto;background:#fff}
+.row{padding:6px;border:1px solid #333;margin:4px 0;cursor:grab}#status{position:fixed;bottom:0;right:0;margin:0;padding:4px 10px;background:#000;color:#e8c878}
+@media(max-width:800px){main{display:flex;flex-direction:column-reverse;height:auto}#stage{height:65vh}}
+</style></head><body>
+<form id="login"><h1>Admin login</h1><label>Email<input id="em" type="email" required></label><label>Password<input id="pw" type="password" required></label><button class="go">Log in</button></form>
+<div id="app" hidden><header><button id="desk">Desktop</button><button id="mob">Mobile</button><button id="draft">Save draft</button><button id="pub" class="go">Publish</button><a href="index.html" target="_blank" style="color:#e8c878">Live site</a><button id="out">Log out</button></header>
+<main><aside><details open><summary>Selected element</summary><div id="sel">Preview mein kisi cheez par click karein.</div></details>
+<details><summary>Sections</summary><div id="secs"></div></details><details><summary>Design & global</summary><div id="design"></div></details>
+<details><summary>Form</summary><div id="formset"></div></details><details><summary>SEO & favicon</summary><div id="seo"></div></details>
+<details id="hd"><summary>Version history</summary><div id="hist"></div></details><details id="sd"><summary>Submissions</summary><div id="subs"></div></details></aside>
+<div id="stage"><iframe id="pv" title="Preview"></iframe></div></main></div><p id="status" role="status"></p>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script><script src="config.js"></script>
+<script>
+const $=s=>document.querySelector(s),say=t=>$("#status").textContent=t;
+let db,S={},id=null,timer,dirty=false,y=0;
+try{db=supabase.createClient(SB.url,SB.key)}catch(e){say("config.js mein URL/key daalein")}
+const h=(tag,p={},...kids)=>{const e=Object.assign(document.createElement(tag),p);e.append(...kids);return e};
+const btn=(t,f)=>h("button",{type:"button",textContent:t,onclick:f});
+const doc=()=>$("#pv").contentDocument,node=i=>doc().querySelector(`[data-c="${i}"]`);
+const E=()=>((S.e??={})[id]??={});
+const reload=()=>{y=$("#pv").contentWindow.scrollY||0;$("#pv").src="index.html?preview&"+Date.now()};
+function change(){dirty=true;say("Unsaved");clearTimeout(timer);timer=setTimeout(reload,600)}
+function field(box,label,val,set,type="text"){
+  const i=h(type==="area"?"textarea":"input",type==="area"?{rows:3}:{type});
+  if(type==="checkbox")i.checked=!!val;else i.value=val??"";
+  i.oninput=()=>{set(type==="checkbox"?i.checked:i.value);change()};
+  box.append(h("label",{},label,i));
+}
+async function upload(file,ratio){
+  if(!/^image\/(jpeg|png|webp)$/.test(file.type))throw Error("Sirf JPG, PNG, WebP");
+  let blob=file;
+  if(ratio){const b=await createImageBitmap(file),w=Math.min(b.width,b.height*ratio),ht=w/ratio,c=h("canvas",{width:w,height:ht});
+    c.getContext("2d").drawImage(b,(b.width-w)/2,(b.height-ht)/2,w,ht,0,0,w,ht);
+    blob=await new Promise(r=>c.toBlob(r,file.type,.9))}
+  const path=crypto.randomUUID()+"."+file.type.split("/")[1],s=db.storage.from("site-images");
+  const {error}=await s.upload(path,blob,{contentType:file.type});if(error)throw error;
+  return s.getPublicUrl(path).data.publicUrl;
+}
+function imageField(box,label,url,set){
+  const crop=h("select",{},...[["Original",0],["16:9",16/9],["4:3",4/3],["1:1",1]].map(([t,v])=>new Option("Center crop: "+t,v)));
+  const f=h("input",{type:"file",accept:"image/jpeg,image/png,image/webp"});
+  f.onchange=async()=>{try{say("Uploading…");set(await upload(f.files[0],+crop.value));change();panels()}catch(e){say(e.message)}};
+  box.append(h("label",{},label,crop,f));
+  if(url?.includes("/site-images/"))box.append(btn("Delete uploaded file",async()=>{
+    if(!confirm("File hamesha ke liye delete hogi. Purane versions/live site mein bhi toot sakti hai."))return;
+    const {error}=await db.storage.from("site-images").remove([url.split("/site-images/")[1]]);
+    if(error)return say(error.message);set("");change();panels()}));
+}
+function selected(){
+  const box=$("#sel");box.textContent="";
+  const x=id&&node(id),o=id&&E();
+  if(x){
+    box.append(h("b",{textContent:`<${x.tagName.toLowerCase()}> `}),btn("Parent",()=>{const p=x.parentElement.closest("[data-c]");if(p){id=p.dataset.c;selected()}}));
+    [...x.childNodes].forEach((n,i)=>{if(n.nodeType===3&&n.textContent.trim())field(box,"Text",o.t?.[i]??n.textContent,v=>(o.t??={})[i]=v,"area")});
+    if(x.tagName==="A")field(box,"Destination URL",o.href??x.getAttribute("href"),v=>o.href=v);
+    if(x.tagName==="IMG"){imageField(box,"Replace image",o.src,v=>o.src=v);field(box,"Alt text",o.alt??x.alt,v=>o.alt=v)}
+    if(x.tagName==="SELECT")field(box,"Options (ek line each, pehli placeholder)",o.opts??[...x.options].map(a=>a.text).join("\n"),v=>o.opts=v,"area");
+    if(x.matches("input,select,textarea"))field(box,"Required",o.req??x.required,v=>o.req=v,"checkbox");
+    field(box,"Hide",o.hide,v=>o.hide=v,"checkbox");
+    box.append(btn("Duplicate",()=>duplicate(id)),btn("Delete",()=>{o.del=true;id=null;change();panels()}));
+    [["css","All screens"],["mcss","Mobile only"]].forEach(([k,t])=>{const d=h("details",{},h("summary",{textContent:"Style: "+t}));
+      ["color","background-color","background-image","font-size","text-align","margin","padding","border","border-radius","width"].forEach(p=>field(d,p,o[k]?.[p],v=>(o[k]??={})[p]=v));box.append(d)});
+  }
+  Object.entries(S.e||{}).filter(([,v])=>v.del).forEach(([k,v])=>box.append(btn("Restore deleted "+k,()=>{delete v.del;change();panels()})));
+}
+const sections=()=>[...doc().querySelectorAll("#main>section")].map(s=>s.dataset.c);
+function duplicate(src){
+  const n="d"+Date.now().toString(36);(S.dups??=[]).push([n,src]);
+  const r=node(src);[r,...r.querySelectorAll("[data-c]")].forEach(x=>{const o=S.e?.[x.dataset.c];if(o)S.e[n+"-"+x.dataset.c]=structuredClone(o)});
+  if(S.order){const i=S.order.indexOf(src);if(i>-1)S.order.splice(i+1,0,n+"-"+src)}
+  change();
+}
+function secList(){
+  const box=$("#secs");box.textContent="Drag karke order badlein. Naya section: Duplicate, phir edit.";
+  sections().forEach(s=>{
+    const name=node(s).querySelector("h1,h2")?.textContent.trim().slice(0,40)||s;
+    const r=h("div",{className:"row",draggable:true},name,h("br"),btn("Edit",()=>{id=s;selected();node(s).scrollIntoView()}),
+      btn("↑",()=>move(s,-1)),btn("↓",()=>move(s,1)));
+    r.ondragstart=e=>e.dataTransfer.setData("text",s);r.ondragover=e=>e.preventDefault();
+    r.ondrop=e=>{e.preventDefault();const a=sections(),from=e.dataTransfer.getData("text");if(!a.includes(from))return;
+      const to=a.indexOf(s);a.splice(a.indexOf(from),1);a.splice(to,0,from);S.order=a;change()};
+    box.append(r)});
+}
+function move(s,by){const a=sections(),i=a.indexOf(s),j=i+by;if(j<0||j>=a.length)return;[a[i],a[j]]=[a[j],a[i]];S.order=a;change()}
+function globals(){
+  let box=$("#design");box.textContent="";const g=S.g??={},vars=S.vars??={};
+  for(const sh of doc().styleSheets){try{for(const r of sh.cssRules)if(r.selectorText===":root")for(const p of r.style)if(p.startsWith("--"))field(box,p,vars[p]??r.style.getPropertyValue(p).trim(),v=>vars[p]=v)}catch(e){}}
+  [["headFont","Heading Google Font"],["bodyFont","Body Google Font"],["btnBg","Button color"],["btnColor","Button text color"],["btnRadius","Button radius"]].forEach(([k,t])=>field(box,t,g[k],v=>g[k]=v));
+  field(box,"Replace everywhere (purana => naya, ek line each)",S.rep,v=>S.rep=v,"area");
+  box=$("#formset");box.textContent="Labels, options aur required: preview mein click karein.";const f=S.form??={};
+  field(box,"Success message",f.ok,v=>f.ok=v);field(box,"Error message",f.fail,v=>f.fail=v);
+  field(box,"Web3Forms access key (recipient isi key ke email par jata hai)",f.key,v=>f.key=v);
+  box=$("#seo");box.textContent="";const s=S.seo??={};
+  field(box,"Page title",s.title??"",v=>s.title=v);field(box,"Meta description",s.desc,v=>s.desc=v,"area");
+  field(box,"Search engines se chupayein",s.noindex,v=>s.noindex=v,"checkbox");
+  imageField(box,"Social sharing image",s.og,v=>s.og=v);imageField(box,"Favicon (PNG)",s.favicon,v=>s.favicon=v);
+}
+function panels(){selected();secList();globals()}
+$("#pv").onload=()=>{
+  const w=$("#pv").contentWindow;if(!w.CMS)return say("Web server se chalayein");
+  w.CMS.apply(S);const d=doc();
+  d.querySelectorAll("details").forEach(x=>x.open=true);
+  d.addEventListener("click",e=>{const t=e.target.closest("[data-c]");if(!t)return;e.preventDefault();e.stopPropagation();
+    id=(e.target.closest("label")||t).dataset.c;selected();$("#sel").parentElement.open=true},true);
+  d.addEventListener("submit",e=>{e.preventDefault();e.stopPropagation()},true);
+  w.scrollTo({top:y,behavior:"instant"});
+  if(document.activeElement.matches("aside input,aside textarea,aside select"))secList();else panels();
+};
+async function open(){
+  const {data:{user}}=await db.auth.getUser();if(!user)return;
+  const a=await db.rpc("is_admin");
+  if(a.data!==true){await db.auth.signOut();return say("Admin access nahi")}
+  const r=await db.from("site_docs").select("key,data");if(r.error)return say(r.error.message);
+  const get=k=>r.data.find(x=>x.key===k)?.data;S=get("draft")||get("published")||{};
+  $("#login").hidden=true;$("#app").hidden=false;say("");reload();
+}
+$("#login").onsubmit=async e=>{e.preventDefault();if(!db)return;const {error}=await db.auth.signInWithPassword({email:$("#em").value,password:$("#pw").value});error?say(error.message):open()};
+async function done(p,msg){say("Saving…");const {error}=await p;if(error)return say(error.message);dirty=false;say(msg)}
+$("#draft").onclick=()=>done(db.from("site_docs").upsert({key:"draft",data:S}),"Draft saved");
+$("#pub").onclick=()=>confirm("Live website par publish karein?")&&done(db.rpc("publish_site",{d:S}),"Published");
+$("#desk").onclick=()=>$("#pv").style.width="100%";$("#mob").onclick=()=>$("#pv").style.width="390px";
+$("#out").onclick=async()=>{await db.auth.signOut();dirty=false;location.reload()};
+async function loadVersions(){
+  const box=$("#hist"),r=await db.from("versions").select("*").order("id",{ascending:false}).limit(20);
+  box.textContent=r.error?.message||"Restore editor mein load karta hai; live karne ke liye Publish dabayein.";
+  box.append(btn("Original website",()=>{S={};id=null;change()}));
+  r.data?.forEach(v=>box.append(btn("Restore "+new Date(v.created_at).toLocaleString(),()=>{S=v.data;id=null;change()})));
+}
+async function submissions(){
+  const box=$("#subs"),r=await db.from("submissions").select("*").order("created_at",{ascending:false}).limit(100);
+  box.textContent=r.error?.message||(r.data.length?"":"Abhi koi submission nahi");
+  r.data?.forEach(x=>box.append(h("div",{className:"row"},h("b",{textContent:new Date(x.created_at).toLocaleString()}),
+    ...Object.entries(x.data).map(([k,v])=>h("div",{textContent:k+": "+v})),
+    btn("Delete",async()=>{if(confirm("Delete?")){await db.from("submissions").delete().eq("id",x.id);submissions()}}))));
+}
+$("#hd").ontoggle=e=>e.target.open&&loadVersions();$("#sd").ontoggle=e=>e.target.open&&submissions();
+onbeforeunload=e=>{if(dirty)e.preventDefault()};
+if(db)open();
+</script></body></html>
